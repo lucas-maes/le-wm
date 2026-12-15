@@ -5,8 +5,19 @@ import torch.nn.functional as F
 from einops import rearrange
 from torch import nn
 
+from module import MLP
+
+
 def detach_clone(v):
     return v.detach().clone() if torch.is_tensor(v) else v
+
+
+def _project(projector, x):
+    """Keep time explicit for MLPs and pass flat batches to custom projectors."""
+    if isinstance(projector, MLP):
+        return projector(x)
+    return projector(x.flatten(0, 1)).unflatten(0, x.shape[:2])
+
 
 class JEPA(nn.Module):
 
@@ -32,12 +43,11 @@ class JEPA(nn.Module):
         """
 
         pixels = info['pixels'].float()
-        b = pixels.size(0)
+        b, t = pixels.shape[:2]
         pixels = rearrange(pixels, "b t ... -> (b t) ...") # flatten for encoding
         output = self.encoder(pixels, interpolate_pos_encoding=True)
         pixels_emb = output.last_hidden_state[:, 0]  # cls token
-        emb = self.projector(pixels_emb)
-        info["emb"] = rearrange(emb, "(b t) d -> b t d", b=b)
+        info["emb"] = _project(self.projector, pixels_emb.unflatten(0, (b, t)))
 
         if "action" in info:
             info["act_emb"] = self.action_encoder(info["action"])
@@ -50,9 +60,7 @@ class JEPA(nn.Module):
         act_emb: (B, T, A_emb)
         """
         preds = self.predictor(emb, act_emb)
-        preds = self.pred_proj(rearrange(preds, "b t d -> (b t) d"))
-        preds = rearrange(preds, "(b t) d -> b t d", b=emb.size(0))
-        return preds
+        return _project(self.pred_proj, preds)
 
     ####################
     ## Inference only ##

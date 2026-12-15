@@ -1,7 +1,8 @@
 import torch
-from torch import nn
 import torch.nn.functional as F
 from einops import rearrange
+from torch import nn
+
 
 def modulate(x, shift, scale):
     """AdaLN-zero modulation"""
@@ -235,10 +236,40 @@ class MLP(nn.Module):
         )
 
     def forward(self, x):
-        """
-        x: (B*T, D)
-        """
-        return self.net(x)
+        """Project feature vectors (N, D) or sequences (B, T, D)."""
+        if x.ndim != 3:
+            return self.net(x)
+
+        linear, norm, act, out = self.net
+        if not isinstance(norm, (nn.BatchNorm1d, nn.SyncBatchNorm)) or not norm.training:
+            return self.net(x.flatten(0, 1)).unflatten(0, x.shape[:2])
+
+        b, t = x.shape[:2]
+        h = linear(x)
+        if b == 1 and isinstance(norm, nn.BatchNorm1d):
+            # A single sequence has no within-step variance.
+            h = F.batch_norm(
+                h[0], norm.running_mean, norm.running_var,
+                norm.weight, norm.bias, eps=norm.eps,
+            ).unsqueeze(0)
+        else:
+            # Update the shared inference statistics once per window.
+            if norm.track_running_stats:
+                with torch.no_grad():
+                    norm(h.flatten(0, 1))
+            # Normalize each (time, feature) channel over the batch. Reuse the
+            # module so SyncBatchNorm synchronizes the same step across ranks.
+            state = {
+                "weight": norm.weight.repeat(t) if norm.affine else None,
+                "bias": norm.bias.repeat(t) if norm.affine else None,
+                "running_mean": None,
+                "running_var": None,
+                "num_batches_tracked": (
+                    norm.num_batches_tracked.clone() if norm.track_running_stats else None
+                ),
+            }
+            h = torch.func.functional_call(norm, state, (h.flatten(1),)).reshape_as(h)
+        return out(act(h))
 
 
 class ARPredictor(nn.Module):
