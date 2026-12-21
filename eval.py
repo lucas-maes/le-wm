@@ -46,6 +46,19 @@ def get_dataset(cfg, dataset_name):
     )
     return dataset
 
+
+def load_planning_model(policy, device):
+    """Place the pretrained model on the solver's device."""
+    if device.split(":")[0] == "npu":
+        from npu import npu_device
+
+        device = npu_device(device)
+    model = swm.wm.utils.load_pretrained(policy).to(device).eval()
+    model.requires_grad_(False)
+    model.interpolate_pos_encoding = True
+    return model
+
+
 @hydra.main(version_base=None, config_path="./config/eval", config_name="pusht")
 def run(cfg: DictConfig):
     """Run evaluation of dinowm vs random policy."""
@@ -85,11 +98,7 @@ def run(cfg: DictConfig):
     policy = cfg.get("policy", "random")
 
     if policy != "random":
-        model = swm.wm.utils.load_pretrained(cfg.policy)
-        model = model.to("cuda")
-        model = model.eval()
-        model.requires_grad_(False)
-        model.interpolate_pos_encoding = True
+        model = load_planning_model(cfg.policy, cfg.solver.device)
         config = swm.PlanConfig(**cfg.plan_config)
         solver = hydra.utils.instantiate(cfg.solver, model=model)
         policy = swm.policy.WorldModelPolicy(

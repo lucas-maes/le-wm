@@ -1,4 +1,5 @@
 import os
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -35,10 +36,16 @@ def lejepa_forward(self, batch, stage, cfg):
     tgt_emb = emb[:, n_preds:] # label
     pred_emb = self.model.predict(ctx_emb, ctx_act) # pred
 
-    # LeWM loss
-    output["pred_loss"] = (pred_emb - tgt_emb).pow(2).mean()
-    output["sigreg_loss"]= self.sigreg(emb.transpose(0, 1))
-    output["loss"] = output["pred_loss"] + lambd * output["sigreg_loss"]  
+    # Keep the prediction error and random projections in FP32 under NPU AMP.
+    loss_context = nullcontext()
+    if emb.device.type == "npu":
+        loss_context = torch.autocast("npu", enabled=False)
+        pred_emb, tgt_emb, emb = pred_emb.float(), tgt_emb.float(), emb.float()
+
+    with loss_context:
+        output["pred_loss"] = (pred_emb - tgt_emb).pow(2).mean()
+        output["sigreg_loss"] = self.sigreg(emb.transpose(0, 1))
+        output["loss"] = output["pred_loss"] + lambd * output["sigreg_loss"]
 
     losses_dict = {f"{stage}/{k}": v.detach() for k, v in output.items() if "loss" in k}
     self.log_dict(losses_dict, on_step=True, sync_dist=True)
@@ -46,6 +53,12 @@ def lejepa_forward(self, batch, stage, cfg):
 
 @hydra.main(version_base=None, config_path="./config/train", config_name="lewm")
 def run(cfg):
+    trainer_kwargs = cfg.trainer
+    if cfg.trainer.accelerator == "npu":
+        from npu import npu_trainer_kwargs
+
+        trainer_kwargs = npu_trainer_kwargs(cfg.trainer)
+
     #########################
     ##       dataset       ##
     #########################
@@ -122,7 +135,7 @@ def run(cfg):
     )
 
     trainer = pl.Trainer(
-        **cfg.trainer,
+        **trainer_kwargs,
         callbacks=[object_dump_callback],
         num_sanity_val_steps=1,
         logger=logger,

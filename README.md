@@ -72,6 +72,36 @@ Checkpoints are saved to `$STABLEWM_HOME` upon completion.
 
 For baseline scripts, see the stable-worldmodel [scripts](https://github.com/galilai-group/stable-worldmodel/tree/main/scripts/train) folder.
 
+### Ascend NPU (optional)
+
+Install a matching [torch_npu](https://github.com/Ascend/pytorch) build for your
+PyTorch and CANN versions and source the CANN environment before launching.
+Training uses the first visible NPU. Use `ASCEND_RT_VISIBLE_DEVICES` to select
+one physical device. Both `trainer.devices=auto` and `trainer.devices=1` use
+one device. Distributed NPU training is unsupported.
+
+For this example, set `STABLEWM_HOME` and put `pusht_expert_train.h5` in
+`$STABLEWM_HOME/datasets/`, where stable-worldmodel 0.1.1 looks for it during
+evaluation. Training accepts the full file path to override the default Lance
+dataset. To run a short training check with a separate checkpoint name:
+
+```bash
+python train.py trainer.accelerator=npu subdir=pusht_npu output_model_name=pusht_npu \
+    data.dataset.name="$STABLEWM_HOME/datasets/pusht_expert_train.h5" \
+    trainer.max_epochs=1 +trainer.limit_train_batches=3 +trainer.limit_val_batches=1
+```
+
+The default BF16 mode keeps the prediction loss and SIGReg in FP32 on NPU.
+Use `trainer.precision=32-true` for full precision. Remove the epoch and batch
+limits for a full training run.
+
+To evaluate the first checkpoint, select the same logical NPU for the model
+and CEM solver with a single override:
+
+```bash
+python eval.py policy=pusht_npu/weights_epoch_1.pt solver.device=npu:0
+```
+
 ## Planning
 
 Evaluation configs live under `config/eval/`. Set the `policy` field to the checkpoint path **relative to `$STABLEWM_HOME`**, without the `_object.ckpt` suffix:
